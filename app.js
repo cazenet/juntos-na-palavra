@@ -11,6 +11,12 @@ const firebaseConfig = {
   appId: "1:597988067497:web:58321075d5034d5029c1b8"
 };
 const ADMIN_EMAIL = 'cazenet10@gmail.com';
+
+// Insira aqui sua chave API.Bible antes de publicar (ela ficará pública no navegador).
+const API_BIBLE_KEY = 'cjwjFOuT85ALrLDmZRTiY';
+const API_BIBLE_BASE = 'https://rest.api.bible/v1';
+let nviBibleId = null;
+let bibleBooks = [];
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
@@ -59,7 +65,39 @@ async function handleUser(user) {
 }
 async function refreshAccess(){if(auth.currentUser) await handleUser(auth.currentUser);}
 async function doLogout(){try{await signOut(auth);}catch(e){console.error(e);}}
-function setupTabs(){document.querySelectorAll('nav [data-tab]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('nav [data-tab]').forEach(b=>b.classList.toggle('active',b===button));document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!==button.dataset.tab));}));}
+function bibleSetStatus(message,error=false){const el=$('bible-status');el.textContent=message;el.classList.toggle('error',error);}
+async function bibleApi(path){
+ if(!API_BIBLE_KEY||API_BIBLE_KEY==='COLE_SUA_CHAVE_API_BIBLE_AQUI')throw new Error('Insira sua chave no campo API_BIBLE_KEY do app.js.');
+ const response=await fetch(`${API_BIBLE_BASE}${path}`,{headers:{'api-key':API_BIBLE_KEY,'Accept':'application/json'}});
+ const raw=await response.text();let payload;try{payload=JSON.parse(raw);}catch{throw new Error(`Resposta inesperada da API.Bible (${response.status}).`);}
+ if(!response.ok)throw new Error(payload.message||payload.error||`API.Bible respondeu HTTP ${response.status}.`);
+ return payload.data??payload;
+}
+async function loadBibleBooks(){
+ if(bibleBooks.length)return;
+ const select=$('bible-book');bibleSetStatus('Consultando as Bíblias liberadas para sua chave...');
+ try{
+  const result=await bibleApi('/bibles');const list=Array.isArray(result)?result:(result.bibles||[]);
+  const bible=list.find(b=>/\bNVI\b/i.test(`${b.abbreviation||''} ${b.name||''}`)||/nova vers[aã]o internacional/i.test(b.name||''));
+  if(!bible)throw new Error('Nenhuma Bíblia identificada como NVI foi retornada para esta chave. Confira a autorização da tradução na API.Bible.');
+  nviBibleId=bible.id;const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/books`);bibleBooks=Array.isArray(data)?data:(data.books||[]);
+  select.replaceChildren(new Option('Selecione um livro',''));bibleBooks.forEach(book=>select.add(new Option(book.name,book.id)));
+  bibleSetStatus(`${bible.name||'NVI'} carregada. Escolha um livro.`);
+ }catch(e){console.error('Bíblia NVI',e);bibleSetStatus(e.message||'Não foi possível carregar os livros.',true);select.replaceChildren(new Option('Não foi possível carregar',''));}
+}
+async function loadBibleChapters(){
+ const bookId=$('bible-book').value,select=$('bible-chapter');select.replaceChildren(new Option('Carregando capítulos...',''));select.disabled=true;if(!bookId){select.replaceChildren(new Option('Selecione um livro',''));return;}
+ try{const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/books/${encodeURIComponent(bookId)}/chapters`);const chapters=Array.isArray(data)?data:(data.chapters||[]);select.replaceChildren(new Option('Selecione um capítulo',''));chapters.filter(c=>!String(c.number||'').toLowerCase().includes('intro')).forEach(c=>select.add(new Option(c.number||c.reference,c.id)));select.disabled=false;bibleSetStatus('Escolha o capítulo desejado.');}
+ catch(e){console.error(e);bibleSetStatus(e.message||'Não foi possível carregar os capítulos.',true);select.replaceChildren(new Option('Erro ao carregar',''));}
+}
+async function openBibleChapter(){
+ const id=$('bible-chapter').value;if(!id){bibleSetStatus('Selecione um capítulo.',true);return;}const button=$('bible-load');button.disabled=true;$('bible-content').textContent='Carregando texto bíblico...';$('bible-copyright').textContent='';
+ try{const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/chapters/${encodeURIComponent(id)}?content-type=html&include-notes=false&include-titles=true&include-chapter-numbers=false&include-verse-numbers=true&include-verse-spans=false`);const content=data.content||data.text||'';if(!content)throw new Error('A API não retornou o conteúdo deste capítulo.');$('bible-content').innerHTML=content;$('bible-copyright').textContent=data.copyright||data.copyrightShort||'Texto fornecido pela API.Bible. Consulte a atribuição exigida para a NVI.';bibleSetStatus(data.reference||'Capítulo carregado.');}
+ catch(e){console.error(e);$('bible-content').textContent='Não foi possível exibir este capítulo.';bibleSetStatus(e.message||'Erro ao abrir capítulo.',true);}finally{button.disabled=false;}
+}
+$('bible-book').addEventListener('change',loadBibleChapters);$('bible-load').addEventListener('click',openBibleChapter);
+
+function setupTabs(){document.querySelectorAll('nav [data-tab]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('nav [data-tab]').forEach(b=>b.classList.toggle('active',b===button));document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!==button.dataset.tab));if(button.dataset.tab==='biblia')loadBibleBooks();}));}
 
 async function loadAdminLists(){
  if(!isAdmin())return; const pending=$('pending-list'),approved=$('approved-list'); pending.textContent='Carregando...';approved.textContent='Carregando...';
