@@ -14,7 +14,7 @@ const ADMIN_EMAIL = 'cazenet10@gmail.com';
 
 // Insira aqui sua chave API.Bible antes de publicar (ela ficará pública no navegador).
 const API_BIBLE_KEY = 'cjwjFOuT85ALrLDmZRTiY';
-const API_BIBLE_BASE = 'https://rest.api.bible/v1';
+const API_BIBLE_BASE = 'https://rest.api.bible';
 const nviBibleId = '78a9f6124f344018-01';
 let bibleBooks = [];
 const bibleChapterCache = new Map();
