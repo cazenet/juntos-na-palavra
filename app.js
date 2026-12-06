@@ -17,6 +17,7 @@ const API_BIBLE_KEY = 'cjwjFOuT85ALrLDmZRTiY';
 const API_BIBLE_BASE = 'https://rest.api.bible/v1';
 let nviBibleId = null;
 let bibleBooks = [];
+const bibleChapterCache = new Map();
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
 const db = getFirestore(app);
@@ -65,39 +66,48 @@ async function handleUser(user) {
 }
 async function refreshAccess(){if(auth.currentUser) await handleUser(auth.currentUser);}
 async function doLogout(){try{await signOut(auth);}catch(e){console.error(e);}}
-function bibleSetStatus(message,error=false){const el=$('bible-status');el.textContent=message;el.classList.toggle('error',error);}
 async function bibleApi(path){
- if(!API_BIBLE_KEY||API_BIBLE_KEY==='COLE_SUA_CHAVE_API_BIBLE_AQUI')throw new Error('Insira sua chave no campo API_BIBLE_KEY do app.js.');
+ if(!API_BIBLE_KEY||API_BIBLE_KEY==='COLE_SUA_CHAVE_API_BIBLE_AQUI')throw new Error('A leitura NVI ainda não está configurada.');
  const response=await fetch(`${API_BIBLE_BASE}${path}`,{headers:{'api-key':API_BIBLE_KEY,'Accept':'application/json'}});
  const raw=await response.text();let payload;try{payload=JSON.parse(raw);}catch{throw new Error(`Resposta inesperada da API.Bible (${response.status}).`);}
  if(!response.ok)throw new Error(payload.message||payload.error||`API.Bible respondeu HTTP ${response.status}.`);
  return payload.data??payload;
 }
-async function loadBibleBooks(){
+function normalizeBibleName(value){return String(value||'').normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLowerCase().replace(/\bprimeiro\b/g,'1').replace(/\bsegundo\b/g,'2').replace(/\bterceiro\b/g,'3').replace(/[^a-z0-9]/g,'');}
+async function ensureBibleBooks(){
  if(bibleBooks.length)return;
- const select=$('bible-book');bibleSetStatus('Consultando as Bíblias liberadas para sua chave...');
+ const result=await bibleApi('/bibles');const list=Array.isArray(result)?result:(result.bibles||[]);
+ const bible=list.find(b=>/\bNVI\b/i.test(`${b.abbreviation||''} ${b.name||''}`)||/nova vers[aã]o internacional/i.test(b.name||''));
+ if(!bible)throw new Error('A NVI não foi encontrada entre as traduções liberadas para esta chave.');
+ nviBibleId=bible.id;const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/books`);bibleBooks=Array.isArray(data)?data:(data.books||[]);
+}
+async function getBibleChapterId(bookName,chapterNumber){
+ await ensureBibleBooks();
+ const wanted=normalizeBibleName(bookName);
+ let book=bibleBooks.find(b=>normalizeBibleName(b.name)===wanted||normalizeBibleName(b.abbreviation)===wanted);
+ if(!book){
+  const aliases={'1corintios':'1corinthians','2corintios':'2corinthians','1tessalonicenses':'1thessalonians','2tessalonicenses':'2thessalonians','1timoteo':'1timothy','2timoteo':'2timothy','1pedro':'1peter','2pedro':'2peter','1joao':'1john','2joao':'2john','3joao':'3john','apocalipse':'revelation','canticos':'songofsolomon','cantares':'songofsolomon'};
+  const alias=aliases[wanted]||wanted;book=bibleBooks.find(b=>normalizeBibleName(b.name)===alias||normalizeBibleName(b.abbreviation)===alias);
+ }
+ if(!book)throw new Error(`Não encontrei o livro “${bookName}” na NVI.`);
+ const cacheKey=`${book.id}:${chapterNumber}`;if(bibleChapterCache.has(cacheKey))return bibleChapterCache.get(cacheKey);
+ const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/books/${encodeURIComponent(book.id)}/chapters`);const chapters=Array.isArray(data)?data:(data.chapters||[]);
+ const chapter=chapters.find(c=>String(c.number)===String(chapterNumber)||String(c.reference||'').endsWith(` ${chapterNumber}`));
+ if(!chapter)throw new Error(`Não encontrei ${bookName} ${chapterNumber} na NVI.`);
+ bibleChapterCache.set(cacheKey,chapter.id);return chapter.id;
+}
+async function openPlanBibleChapter(bookName,chapterNumber,key){
+ const reader=$('bible-reader');show('bible-reader');$('bible-reader-title').textContent=`${bookName} ${chapterNumber}`;$('bible-reader-content').textContent='Carregando texto bíblico...';$('bible-reader-status').textContent='Consultando a NVI...';$('bible-reader-copyright').textContent='';reader.scrollIntoView({behavior:'smooth',block:'start'});
  try{
-  const result=await bibleApi('/bibles');const list=Array.isArray(result)?result:(result.bibles||[]);
-  const bible=list.find(b=>/\bNVI\b/i.test(`${b.abbreviation||''} ${b.name||''}`)||/nova vers[aã]o internacional/i.test(b.name||''));
-  if(!bible)throw new Error('Nenhuma Bíblia identificada como NVI foi retornada para esta chave. Confira a autorização da tradução na API.Bible.');
-  nviBibleId=bible.id;const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/books`);bibleBooks=Array.isArray(data)?data:(data.books||[]);
-  select.replaceChildren(new Option('Selecione um livro',''));bibleBooks.forEach(book=>select.add(new Option(book.name,book.id)));
-  bibleSetStatus(`${bible.name||'NVI'} carregada. Escolha um livro.`);
- }catch(e){console.error('Bíblia NVI',e);bibleSetStatus(e.message||'Não foi possível carregar os livros.',true);select.replaceChildren(new Option('Não foi possível carregar',''));}
+  const id=await getBibleChapterId(bookName,chapterNumber);
+  const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/chapters/${encodeURIComponent(id)}?content-type=html&include-notes=false&include-titles=true&include-chapter-numbers=false&include-verse-numbers=true&include-verse-spans=false`);
+  const content=data.content||data.text||'';if(!content)throw new Error('A API não retornou o conteúdo deste capítulo.');
+  $('bible-reader-content').innerHTML=content;$('bible-reader-copyright').textContent=data.copyright||data.copyrightShort||'Texto fornecido pela API.Bible. Consulte a atribuição exigida para a NVI.';$('bible-reader-status').textContent=data.reference||`${bookName} ${chapterNumber}`;
+  if(!completed.has(key))await toggleChapter(key,true);
+ }catch(e){console.error('Leitura NVI',e);$('bible-reader-content').textContent='Não foi possível carregar este capítulo.';$('bible-reader-status').textContent=e.message||'Erro ao abrir capítulo.';$('bible-reader-status').classList.add('error');}
 }
-async function loadBibleChapters(){
- const bookId=$('bible-book').value,select=$('bible-chapter');select.replaceChildren(new Option('Carregando capítulos...',''));select.disabled=true;if(!bookId){select.replaceChildren(new Option('Selecione um livro',''));return;}
- try{const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/books/${encodeURIComponent(bookId)}/chapters`);const chapters=Array.isArray(data)?data:(data.chapters||[]);select.replaceChildren(new Option('Selecione um capítulo',''));chapters.filter(c=>!String(c.number||'').toLowerCase().includes('intro')).forEach(c=>select.add(new Option(c.number||c.reference,c.id)));select.disabled=false;bibleSetStatus('Escolha o capítulo desejado.');}
- catch(e){console.error(e);bibleSetStatus(e.message||'Não foi possível carregar os capítulos.',true);select.replaceChildren(new Option('Erro ao carregar',''));}
-}
-async function openBibleChapter(){
- const id=$('bible-chapter').value;if(!id){bibleSetStatus('Selecione um capítulo.',true);return;}const button=$('bible-load');button.disabled=true;$('bible-content').textContent='Carregando texto bíblico...';$('bible-copyright').textContent='';
- try{const data=await bibleApi(`/bibles/${encodeURIComponent(nviBibleId)}/chapters/${encodeURIComponent(id)}?content-type=html&include-notes=false&include-titles=true&include-chapter-numbers=false&include-verse-numbers=true&include-verse-spans=false`);const content=data.content||data.text||'';if(!content)throw new Error('A API não retornou o conteúdo deste capítulo.');$('bible-content').innerHTML=content;$('bible-copyright').textContent=data.copyright||data.copyrightShort||'Texto fornecido pela API.Bible. Consulte a atribuição exigida para a NVI.';bibleSetStatus(data.reference||'Capítulo carregado.');}
- catch(e){console.error(e);$('bible-content').textContent='Não foi possível exibir este capítulo.';bibleSetStatus(e.message||'Erro ao abrir capítulo.',true);}finally{button.disabled=false;}
-}
-$('bible-book').addEventListener('change',loadBibleChapters);$('bible-load').addEventListener('click',openBibleChapter);
-
-function setupTabs(){document.querySelectorAll('nav [data-tab]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('nav [data-tab]').forEach(b=>b.classList.toggle('active',b===button));document.querySelectorAll('.panel').forEach(p=>p.classList.toggle('hidden',p.id!==button.dataset.tab));if(button.dataset.tab==='biblia')loadBibleBooks();}));}
+$('bible-reader-close').addEventListener('click',()=>hide('bible-reader'));
+function setupTabs(){document.querySelectorAll('nav [data-tab]').forEach(button=>button.addEventListener('click',()=>{document.querySelectorAll('nav [data-tab]').forEach(b=>b.classList.toggle('active',b===button));document.querySelectorAll('.panel').forEach(panel=>panel.classList.toggle('hidden',panel.id!==button.dataset.tab));if(button.dataset.tab!=='leitura')hide('bible-reader');}));}
 
 async function loadAdminLists(){
  if(!isAdmin())return; const pending=$('pending-list'),approved=$('approved-list'); pending.textContent='Carregando...';approved.textContent='Carregando...';
@@ -176,7 +186,7 @@ function renderPlan(){
  $('week-label').textContent=`Semana ${String(selectedWeek+1).padStart(2,'0')} · ${weekRange(p.startDate,selectedWeek)}`;
  const items=chapters.slice(selectedWeek*perWeek,(selectedWeek+1)*perWeek),list=$('chapter-list');list.replaceChildren();
  if(!items.length){list.textContent='Não há capítulos nesta semana.';return;}
- items.forEach(item=>{const key=`${item.book}|${item.chapter}`,label=document.createElement('label'),cb=document.createElement('input'),txt=document.createElement('span');cb.type='checkbox';cb.checked=completed.has(key);txt.textContent=`${item.book} ${item.chapter}`;if(cb.checked)txt.className='done';cb.addEventListener('change',()=>toggleChapter(key,cb.checked));label.append(cb,txt);list.append(label);});
+ items.forEach(item=>{const key=`${item.book}|${item.chapter}`,row=document.createElement('div'),label=document.createElement('label'),cb=document.createElement('input'),txt=document.createElement('span'),open=document.createElement('button');row.className='chapter-row';label.className='chapter-check';cb.type='checkbox';cb.checked=completed.has(key);txt.textContent=`${item.book} ${item.chapter}`;if(cb.checked)txt.className='done';cb.addEventListener('change',()=>toggleChapter(key,cb.checked));label.append(cb,txt);open.type='button';open.className='chapter-open secondary';open.title=`Abrir ${item.book} ${item.chapter} na NVI`;open.setAttribute('aria-label',open.title);open.textContent='📖';open.addEventListener('click',()=>openPlanBibleChapter(item.book,item.chapter,key));row.append(label,open);list.append(row);});
  const done=completed.size,total=chapters.length;$('progress-label').textContent=`${done} de ${total} capítulos concluídos`; $('progress-bar').style.width=`${total?Math.min(100,done/total*100):0}%`;
  $('week-prev').disabled=selectedWeek===0;const atLastWeek=selectedWeek>=totalWeeks-1,weekDone=isWeekComplete(p,selectedWeek);$('week-next').disabled=atLastWeek||!weekDone;$('week-next').title=(!atLastWeek&&!weekDone)?'Conclua todos os capítulos desta semana para avançar.':'';renderDashboard();
 }
@@ -211,7 +221,7 @@ async function createPlan(event){event.preventDefault();if(!isAdmin())return;con
 function fillNTTemplate(){ $('plan-title').value='Novo Testamento 2027';$('plan-description').value='Uma caminhada pelo Novo Testamento, de Mateus a Apocalipse. Três capítulos por semana, no ritmo de cada participante.';$('plan-start').value='2027-01-11';$('plan-rate').value='3';$('plan-books').value=NT_BOOKS.map(([n,c])=>`${n}: ${c}`).join('\n'); }
 $('plan-template').addEventListener('click',fillNTTemplate);
 $('create-plan-form').addEventListener('submit',createPlan);
-$('week-prev').addEventListener('click',()=>{selectedWeek=Math.max(0,selectedWeek-1);renderPlan();});$('week-next').addEventListener('click',()=>{if(!isWeekComplete()){alert('Para avançar, marque todos os capítulos desta semana como lidos.');return;}selectedWeek++;renderPlan();if(!document.getElementById('reflexoes').classList.contains('hidden'))loadMyReflection();});
+$('week-prev').addEventListener('click',()=>{hide('bible-reader');selectedWeek=Math.max(0,selectedWeek-1);renderPlan();});$('week-next').addEventListener('click',()=>{if(!isWeekComplete()){alert('Para avançar, marque todos os capítulos desta semana como lidos.');return;}hide('bible-reader');selectedWeek++;renderPlan();if(!document.getElementById('reflexoes').classList.contains('hidden'))loadMyReflection();});
 
 function reflectionDocId(){return `${currentUser.uid}_${selectedPlan?.id||'sem-plano'}_${selectedWeek+1}`;}
 let editingReflectionId=null;
